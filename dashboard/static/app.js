@@ -335,6 +335,7 @@ let _map = null, _markers = null;
 let _selChannel = null;              // selected channel idx in the Channels tab
 let _markerByKey = {};               // contact key -> Leaflet marker, for "show on map"
 let _typeFilter = new Set([1, 2, 3]); // contact types shown on the map
+let _mapSearch = "";                  // free-text filter over name / key prefix
 
 function dmContact(name) {
   if (!name) return;
@@ -359,7 +360,11 @@ async function loadMapContacts() {
 
 function plotContacts() {
   if (!_markers) return;
-  const located = _allLocated.filter((c) => _typeFilter.has(c.type || 1));
+  const q = _mapSearch.trim().toLowerCase();
+  const located = _allLocated.filter((c) =>
+    _typeFilter.has(c.type || 1) &&
+    (!q || (c.name || "").toLowerCase().includes(q) ||
+           (c.key || "").toLowerCase().startsWith(q)));
   $("map-count").textContent = located.length;
   _markers.clearLayers();
   _markerByKey = {};
@@ -401,7 +406,15 @@ function plotContacts() {
       if (c.key) _markerByKey[c.key] = mk;
       pts.push([c.lat, c.lon]);
     });
-    if (pts.length) _map.fitBounds(pts, { padding: [30, 30], maxZoom: 12 });
+    // When searching, zoom tighter to the matches; a single hit opens its label.
+    const searching = q.length > 0;
+    if (pts.length === 1 && searching) {
+      _map.setView(pts[0], 14);
+      const only = Object.values(_markerByKey)[0];
+      if (only) only.openTooltip();
+    } else if (pts.length) {
+      _map.fitBounds(pts, { padding: [30, 30], maxZoom: searching ? 15 : 12 });
+    }
   }
 }
 
@@ -436,6 +449,11 @@ function initMap() {
 {
   const r = $("map-refresh");
   if (r) r.addEventListener("click", (e) => { e.preventDefault(); loadMapContacts(); });
+}
+// Map search
+{
+  const s = $("map-search");
+  if (s) s.addEventListener("input", () => { _mapSearch = s.value; plotContacts(); });
 }
 // Map type filter
 document.querySelectorAll(".map-type").forEach((cb) => {

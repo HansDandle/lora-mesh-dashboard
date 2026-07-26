@@ -245,6 +245,12 @@ td.empty, li.empty { color: var(--muted); font-style: italic; white-space: norma
 /* Map type filter */
 .map-filter { display: flex; flex-wrap: wrap; gap: 0.9rem; margin: 0 0 0.6rem; font-size: 0.8rem; color: var(--ink-2); }
 .map-filter label { display: inline-flex; align-items: center; gap: 0.3rem; cursor: pointer; }
+.map-search {
+  flex: 1 1 12rem; max-width: 18rem; min-width: 8rem;
+  background: var(--page); color: var(--ink);
+  border: 1px solid var(--hairline); border-radius: 8px;
+  padding: 0.3rem 0.6rem; font: inherit; font-size: 0.85rem;
+}
 
 /* Row action buttons in the contacts table */
 .row-actions { display: flex; gap: 0.3rem; }
