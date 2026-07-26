@@ -450,10 +450,13 @@ function initMap() {
   const r = $("map-refresh");
   if (r) r.addEventListener("click", (e) => { e.preventDefault(); loadMapContacts(); });
 }
-// Map search
+// Map search — cover input (typing), search (clear "x" / keyboard search key)
 {
   const s = $("map-search");
-  if (s) s.addEventListener("input", () => { _mapSearch = s.value; plotContacts(); });
+  if (s) {
+    const apply = () => { _mapSearch = s.value; plotContacts(); };
+    ["input", "search", "change"].forEach((ev) => s.addEventListener(ev, apply));
+  }
 }
 // Map type filter
 document.querySelectorAll(".map-type").forEach((cb) => {

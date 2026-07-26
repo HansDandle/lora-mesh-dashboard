@@ -74,7 +74,18 @@ app.include_router(router)
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    # no-cache = the browser must revalidate (cheap 304) rather than serve a
+    # stale copy, so a redeploy reaches phones without a manual cache clear.
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+class RevalidateStatic(StaticFiles):
+    """StaticFiles that tells clients to revalidate every time. Keeps mobile
+    browsers from silently running a cached old app.js/style.css after a deploy."""
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/static", RevalidateStatic(directory=STATIC_DIR), name="static")
