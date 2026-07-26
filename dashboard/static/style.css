@@ -279,6 +279,7 @@ td.empty, li.empty { color: var(--muted); font-style: italic; white-space: norma
 .map-head a { color: var(--net-meshcore); }
 #map { height: 440px; border-radius: 10px; border: 1px solid var(--border); }
 .map-note { font-size: 0.75rem; color: var(--muted); margin: 0.5rem 0 0; }
+.map-search-note { font-size: 0.75rem; color: var(--net-meshcore); margin: 0 0 0.5rem; min-height: 1em; }
 
 .mc-log { font-size: 0.72rem; color: var(--muted); margin: 0.45rem 0 0; }
 .mc-log a { color: var(--net-meshcore); }

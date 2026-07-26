@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
@@ -74,9 +74,17 @@ app.include_router(router)
 
 @app.get("/")
 def index():
-    # no-cache = the browser must revalidate (cheap 304) rather than serve a
-    # stale copy, so a redeploy reaches phones without a manual cache clear.
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    # Stamp each asset URL with its file mtime so a redeploy changes the URL and
+    # phones can't run a cached old app.js/style.css. index.html itself is
+    # no-cache (revalidated), so the fresh stamps always reach the client.
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for asset in ("app.js", "style.css"):
+        try:
+            v = int((STATIC_DIR / asset).stat().st_mtime)
+        except OSError:
+            continue
+        html = html.replace(f"/static/{asset}", f"/static/{asset}?v={v}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 class RevalidateStatic(StaticFiles):

@@ -347,25 +347,46 @@ function dmContact(name) {
 window._dm = dmContact;
 
 let _allLocated = [];
+let _allContacts = [];
 
 async function loadMapContacts() {
   if (!_markers) return;
   try {
     const data = await (await fetch("/api/meshcore/contacts")).json();
-    _allLocated = (data.contacts || []).filter(
+    _allContacts = data.contacts || [];
+    _allLocated = _allContacts.filter(
       (c) => c.lat && c.lon && Math.abs(c.lat) > 0.01);
     plotContacts();
   } catch (e) { /* ignore */ }
+}
+
+function contactMatches(c, q) {
+  return (c.name || "").toLowerCase().includes(q) ||
+         (c.key || "").toLowerCase().startsWith(q);
 }
 
 function plotContacts() {
   if (!_markers) return;
   const q = _mapSearch.trim().toLowerCase();
   const located = _allLocated.filter((c) =>
-    _typeFilter.has(c.type || 1) &&
-    (!q || (c.name || "").toLowerCase().includes(q) ||
-           (c.key || "").toLowerCase().startsWith(q)));
+    _typeFilter.has(c.type || 1) && (!q || contactMatches(c, q)));
   $("map-count").textContent = located.length;
+  // Tell the user when their search matches contacts that have no location
+  // (they can't be plotted, so an empty map would otherwise look like a bug).
+  const note = $("map-search-note");
+  if (note) {
+    if (q) {
+      const unl = _allContacts.filter(
+        (c) => contactMatches(c, q) && !(c.lat && c.lon && Math.abs(c.lat) > 0.01));
+      note.textContent = unl.length
+        ? `${unl.length} match${unl.length > 1 ? "es" : ""} with no location: `
+          + unl.slice(0, 3).map((c) => c.name || c.key).join(", ")
+          + (unl.length > 3 ? "…" : "")
+        : "";
+    } else {
+      note.textContent = "";
+    }
+  }
   _markers.clearLayers();
   _markerByKey = {};
   const pts = [];
