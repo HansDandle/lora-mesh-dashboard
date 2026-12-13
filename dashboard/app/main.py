@@ -14,6 +14,7 @@ from .config import load_config
 from .meshcore_source import MeshCoreSource
 from .meshtastic_source import MeshtasticSource
 from .mqtt_source import MqttSource
+from .ha_mqtt import HaPublisher
 from .state import DashboardState
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -56,11 +57,15 @@ async def lifespan(app: FastAPI):
     meshtastic.start()
     mqtt.start()
     meshcore.start()
+    ha = HaPublisher(state, cfg.mqtt_host, cfg.mqtt_port,
+                     username=cfg.mqtt_username, password=cfg.mqtt_password)
+    ha.start()
     sampler = asyncio.create_task(_sampler())
     try:
         yield
     finally:
         sampler.cancel()
+        ha.stop()
         meshtastic.stop()
         mqtt.stop()
         await meshcore.stop()

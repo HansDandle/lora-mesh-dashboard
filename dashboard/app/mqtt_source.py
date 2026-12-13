@@ -71,9 +71,15 @@ class MqttSource:
             log.warning("bad mqtt payload on %s: %s", msg.topic, exc)
 
     def _handle(self, data: dict) -> None:
-        sender = data.get("sender") or ""
+        # `sender` is the GATEWAY that uplinked this packet -- it matches the
+        # topic suffix and is the SAME node for everything our own gateway
+        # relays. `from` is the node that actually sent it. Preferring `sender`
+        # attributed every uplinked message to our own node and broke dedup
+        # against the TCP source, which keys off the originator.
+        gateway = data.get("sender") or ""
         from_num = data.get("from")
-        node_id = sender or (f"!{from_num:08x}" if isinstance(from_num, int) else None)
+        node_id = (f"!{from_num:08x}" if isinstance(from_num, int)
+                   else (gateway or None))
         if node_id is None:
             return
         msg_type = data.get("type")
@@ -111,4 +117,6 @@ class MqttSource:
                 "snr": data.get("snr"),
                 "rssi": data.get("rssi"),
                 "via": "mqtt",
+                "gateway": gateway or None,
+                "pkt_id": data.get("id"),
             })

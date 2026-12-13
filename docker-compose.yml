@@ -2,28 +2,31 @@ services:
   lora-dashboard:
     build: ./dashboard
     container_name: lora-dashboard
-    # This stack has a history of things going down silently (WSL2 restarts,
-    # firewall quirks) — always restart.
     restart: unless-stopped
     ports:
-      # Host 8090 — 8080 is taken by gluetun/qbittorrent on this stack.
-      - "8090:8080"
+      - "${DASHBOARD_PORT:-8090}:8080"
     volumes:
       # Persist message log + metrics history across container recreations.
       - lora-data:/data
     environment:
-      # Board 1 (Heltec V3, node !xxxxxxxx) once WiFi was enabled.
-      MESHTASTIC_HOST: "${MESHTASTIC_HOST:-192.168.1.50}"
-      # Board 2 (Heltec V3, MeshCore WiFi companion "MeshNode"), TCP port 5000.
-      # The WiFi companion accepts only ONE TCP client at a time; use the
-      # dashboard's "Release to phone" button to hand the slot to the app.
-      MESHCORE_HOST: "${MESHCORE_HOST:-192.168.1.51}"
-      # From inside a Docker Desktop container, the host's own LAN IP
-      # (192.168.1.10) is NOT reachable (WSL2 hairpin) — host.docker.internal
-      # is the stable route to the published Mosquitto port. The "use the LAN
-      # IP, never 172.17.x" rule still applies to everything outside Docker.
+      # Your values go in .env (copy .env.example). Empty = that source disabled.
+      # Meshtastic node with WiFi: TCP API on port 4403.
+      MESHTASTIC_HOST: "${MESHTASTIC_HOST:-}"
+      # MeshCore WiFi companion, TCP port 5000. It accepts only ONE TCP client
+      # at a time; use the dashboard's "Release to phone" button to hand the
+      # slot to the phone app.
+      MESHCORE_HOST: "${MESHCORE_HOST:-}"
+      MESHCORE_PORT: "${MESHCORE_PORT:-5000}"
+      # MQTT broker (Meshtastic JSON uplink in, Home Assistant discovery out).
+      # From inside Docker Desktop the host's LAN IP may not be reachable
+      # (WSL2 hairpin); host.docker.internal reaches a broker published on the host.
       MQTT_HOST: "${MQTT_HOST:-host.docker.internal}"
       MQTT_PORT: "${MQTT_PORT:-1883}"
+      MQTT_USERNAME: "${MQTT_USERNAME:-}"
+      MQTT_PASSWORD: "${MQTT_PASSWORD:-}"
+      # Optional fallback location for the contact distance-prune.
+      HOME_LAT: "${HOME_LAT:-}"
+      HOME_LON: "${HOME_LON:-}"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/status', timeout=5)"]
       interval: 60s

@@ -1,5 +1,13 @@
-__pycache__/
-*.pyc
-dashboard/config.yaml
-.venv/
+# personal settings / data
+.env
 *.db
+*.bak*
+__pycache__/
+# personal setup notes (LAN addresses, node names)
+lora-mesh-dashboard-brief.md
+docs/meshcore-board2-flash.md
+docs/reticulum-board2-flash.md
+docs/meshtastic-node-setup.md
+docs/home-assistant-mqtt.md
+# the MeshCore firmware is its own git clone; the patch is shipped as firmware/power-save.patch
+firmware/MeshCore/

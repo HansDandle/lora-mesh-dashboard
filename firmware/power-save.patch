@@ -1,0 +1,299 @@
+diff --git a/examples/companion_radio/MyMesh.cpp b/examples/companion_radio/MyMesh.cpp
+index f32ea67a..9ae49065 100644
+--- a/examples/companion_radio/MyMesh.cpp
++++ b/examples/companion_radio/MyMesh.cpp
+@@ -6,7 +6,13 @@
+ #endif
+ #include <Mesh.h>
+ 
+-#define CMD_APP_START                 1
++#ifdef POWER_SAVE
++// local power-save patch, defined in main.cpp
++void psHoldWifi(uint32_t mins);
++uint32_t psHoldMinsLeft();
++#endif
++
++#define CMD_APP_START                1
+ #define CMD_SEND_TXT_MSG              2
+ #define CMD_SEND_CHANNEL_TXT_MSG      3
+ #define CMD_GET_CONTACTS              4 // with optional 'since' (for efficient sync)
+@@ -2171,6 +2177,18 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+     strcpy(reply, WiFi.status() == WL_CONNECTED ? "> connected" : "> disconnected");
+     return true;
+   }
++#ifdef POWER_SAVE
++  // local power-save patch (main.cpp): keep the WiFi window open, e.g. for an OTA update
++  if (memcmp(command, "set wifi.hold ", 14) == 0) {
++    psHoldWifi(atoi(&command[14]));
++    sprintf(reply, "> wifi held on for %u min", (unsigned)psHoldMinsLeft());
++    return true;
++  }
++  if (strcmp(command, "get wifi.hold") == 0) {
++    sprintf(reply, "> %u min", (unsigned)psHoldMinsLeft());
++    return true;
++  }
++#endif
+   if (strcmp(command, "get wifi.ip") == 0) {
+     if (WiFi.status() == WL_CONNECTED) {
+       sprintf(reply, "> %s", WiFi.localIP().toString().c_str());
+diff --git a/examples/companion_radio/main.cpp b/examples/companion_radio/main.cpp
+index 839d4958..0db2d404 100644
+--- a/examples/companion_radio/main.cpp
++++ b/examples/companion_radio/main.cpp
+@@ -37,6 +37,12 @@ MultiSerialInterface interface_manager;
+ 
+ // include wifi interface
+ #ifdef ENABLE_WIFI_INTERFACE
++  #ifdef PS_WIFI_SSID   // local power-save env: credentials from MC_WIFI_* env vars
++    #undef WIFI_SSID
++    #undef WIFI_PWD
++    #define WIFI_SSID PS_WIFI_SSID
++    #define WIFI_PWD PS_WIFI_PWD
++  #endif
+   #ifndef WIFI_SSID
+     #define WIFI_SSID ""
+   #endif
+@@ -132,6 +138,178 @@ void halt() {
+   bool wifi_enabled = false;   // set at boot from prefs; false also when the effective SSID is blank
+ #endif
+ 
++/* POWER SAVE (local patch, see C:\Code\Radio\docs\meshcore-power-save.md)
++   On battery, WiFi only comes up for a short window each period (the dashboard
++   reconnects then and drains the offline queue); while it's off the MCU light-
++   sleeps between LoRa packets. Charging or full keeps WiFi on. A low battery
++   hibernates the board until the panel brings the cell back up. */
++#if defined(POWER_SAVE) && defined(ESP32) && defined(ENABLE_WIFI_INTERFACE)
++  #define PS_ACTIVE 1
++  #ifndef PS_WIFI_WINDOW_MINS
++    #define PS_WIFI_WINDOW_MINS   5      // WiFi on this long...
++  #endif
++  #ifndef PS_WIFI_PERIOD_MINS
++    #define PS_WIFI_PERIOD_MINS   30     // ...once per this period
++  #endif
++  #ifndef PS_ALWAYS_ON_MV
++    #define PS_ALWAYS_ON_MV       3950   // at/above: charging or full, WiFi stays on
++  #endif
++  #ifndef PS_ALWAYS_OFF_MV
++    #define PS_ALWAYS_OFF_MV      3880   // back to the schedule below this (hysteresis)
++  #endif
++  #ifndef PS_HIBERNATE_MV
++    #define PS_HIBERNATE_MV       3400   // below: deep sleep to protect the cell
++  #endif
++  #ifndef PS_RESUME_MV
++    #define PS_RESUME_MV          3600   // a hibernate wake must read this to stay up
++  #endif
++  #ifndef PS_HIBERNATE_SECS
++    #define PS_HIBERNATE_SECS     3600
++  #endif
++  #ifndef PS_OTA_HOLD_MINS
++    #define PS_OTA_HOLD_MINS      15     // WiFi held on this long after an OTA attempt
++  #endif
++  #define PS_MAX_HOLD_MINS        240
++  #define PS_NO_BATTERY_MV        2500   // below this there's no cell (USB only): ignore
++  #define PS_BATT_CHECK_MILLIS    10000
++  #define PS_LOW_READINGS         6      // a minute of low readings before hibernating
++
++  #include <ArduinoOTA.h>
++  bool ps_ota_running = false;
++  bool ps_ota_begun = false;
++  bool ps_hold = false;
++  unsigned long ps_hold_from = 0, ps_hold_millis = 0;
++
++  // `set wifi.hold <mins>` (MyMesh.cpp) and OTA keep the WiFi window open
++  void psHoldWifi(uint32_t mins) {
++    if (mins > PS_MAX_HOLD_MINS) mins = PS_MAX_HOLD_MINS;
++    ps_hold = mins > 0;
++    ps_hold_from = millis();
++    ps_hold_millis = mins * 60000UL;
++  }
++
++  uint32_t psHoldMinsLeft() {
++    if (!ps_hold) return 0;
++    unsigned long used = millis() - ps_hold_from;
++    return used >= ps_hold_millis ? 0 : (ps_hold_millis - used + 59999) / 60000;
++  }
++
++  static bool psHeld() {
++    if (ps_ota_running) return true;
++    if (ps_hold && millis() - ps_hold_from >= ps_hold_millis) ps_hold = false;
++    return ps_hold;
++  }
++
++  static void otaLoop() {
++    if (!ps_ota_begun) {
++      if (WiFi.status() != WL_CONNECTED) return;
++      ArduinoOTA.setHostname("meshcore-board2");
++      ArduinoOTA.setMdnsEnabled(false);
++      ArduinoOTA.setPassword(wifi_pwd);   // same as the WiFi password
++      ArduinoOTA.setRebootOnSuccess(true);
++      ArduinoOTA.onStart([]() {
++        WIFI_DEBUG_PRINTLN("OTA: update starting");
++        ps_ota_running = true;
++        psHoldWifi(PS_OTA_HOLD_MINS);
++      });
++      ArduinoOTA.onEnd([]() { ps_ota_running = false; WIFI_DEBUG_PRINTLN("OTA: done, rebooting"); });
++      ArduinoOTA.onError([](ota_error_t err) {
++        ps_ota_running = false;   // the hold set at start still gives time to retry
++        WIFI_DEBUG_PRINTLN("OTA: error %d", (int)err);
++      });
++      ArduinoOTA.begin();
++      ps_ota_begun = true;
++      WIFI_DEBUG_PRINTLN("OTA: listening on %s:3232", WiFi.localIP().toString().c_str());
++    }
++    ArduinoOTA.handle();   // blocks for the whole transfer once an upload starts
++  }
++
++  bool ps_wifi_on = true;        // starts on, so the board is reachable after boot
++  bool ps_always_on = false;
++  unsigned long ps_switched_at = 0;
++  unsigned long ps_last_batt_check = 0;
++  uint32_t ps_batt_mv = 0;       // smoothed
++  uint8_t ps_low_count = 0;
++
++  // The board can't sense USB/solar input directly, so infer it: a normal
++  // power-on gets a grace period (someone just plugged it in), and a rising
++  // battery voltage means it's charging. Either one keeps WiFi on and blocks
++  // the low-battery hibernate, so a flat cell on a charger doesn't put the
++  // board to sleep. Added 2026-12-12.
++  #ifndef PS_BOOT_GRACE_MINS
++    #define PS_BOOT_GRACE_MINS    30
++  #endif
++  #define PS_TREND_MILLIS         (5 * 60000UL)
++  #define PS_CHARGE_RISE_MV       15   // rise over PS_TREND_MILLIS = charging
++  #define PS_DISCHARGE_DROP_MV    10   // fall over PS_TREND_MILLIS = not charging
++  bool ps_boot_grace = false;
++  bool ps_charging = false;
++  uint32_t ps_trend_mv = 0;
++  unsigned long ps_trend_at = 0;
++
++  static bool psExternalPower() {
++    if (ps_boot_grace && millis() >= PS_BOOT_GRACE_MINS * 60000UL) ps_boot_grace = false;
++    return ps_boot_grace || ps_charging;
++  }
++
++  static void psWifiOff() {
++    WIFI_DEBUG_PRINTLN("power save: WiFi off (batt %u mV)", ps_batt_mv);
++    ps_wifi_on = false;
++    ps_switched_at = millis();
++    if (ps_ota_begun) { ArduinoOTA.end(); ps_ota_begun = false; }
++    WiFi.disconnect(true);
++    WiFi.mode(WIFI_OFF);
++    wifi_needs_reconnect = false;
++    board.setInhibitSleep(false);
++  }
++
++  static void psWifiOn() {
++    WIFI_DEBUG_PRINTLN("power save: WiFi on (batt %u mV)", ps_batt_mv);
++    ps_wifi_on = true;
++    ps_switched_at = millis();
++    board.setInhibitSleep(true);
++    WiFi.mode(WIFI_STA);
++    WiFi.begin(wifi_ssid, wifi_pwd);
++    wifi_needs_reconnect = false;
++    last_wifi_reconnect_attempt = millis();   // give the join time before retrying
++  }
++
++  static void psLoop() {
++    unsigned long now = millis();
++    if (ps_last_batt_check == 0 || now - ps_last_batt_check >= PS_BATT_CHECK_MILLIS) {
++      ps_last_batt_check = now;
++      uint16_t mv = board.getBattMilliVolts();
++      if (mv >= PS_NO_BATTERY_MV) {
++        ps_batt_mv = ps_batt_mv ? (ps_batt_mv * 3 + mv) / 4 : mv;
++        if (ps_trend_at == 0) { ps_trend_mv = ps_batt_mv; ps_trend_at = now; }
++        else if (now - ps_trend_at >= PS_TREND_MILLIS) {
++          if (ps_batt_mv >= ps_trend_mv + PS_CHARGE_RISE_MV) ps_charging = true;
++          else if (ps_batt_mv + PS_DISCHARGE_DROP_MV <= ps_trend_mv) ps_charging = false;
++          ps_trend_mv = ps_batt_mv; ps_trend_at = now;
++        }
++        bool ext = psExternalPower();
++        ps_low_count = (!ext && ps_batt_mv < PS_HIBERNATE_MV) ? ps_low_count + 1 : 0;
++        if (ps_low_count >= PS_LOW_READINGS) {
++          WIFI_DEBUG_PRINTLN("power save: batt %u mV, hibernating %d s", ps_batt_mv, PS_HIBERNATE_SECS);
++          WiFi.disconnect(true);
++          WiFi.mode(WIFI_OFF);
++          board.enterDeepSleep(PS_HIBERNATE_SECS);   // doesn't return
++        }
++        if (ext || ps_batt_mv >= PS_ALWAYS_ON_MV) ps_always_on = true;
++        else if (ps_batt_mv < PS_ALWAYS_OFF_MV) ps_always_on = false;
++      } else {
++        ps_always_on = true;   // USB power, no cell
++      }
++    }
++
++    if (ps_wifi_on) {
++      if (!ps_always_on && !psHeld() && now - ps_switched_at >= PS_WIFI_WINDOW_MINS * 60000UL) psWifiOff();
++    } else if (ps_always_on || now - ps_switched_at >= (PS_WIFI_PERIOD_MINS - PS_WIFI_WINDOW_MINS) * 60000UL) {
++      psWifiOn();
++    }
++  }
++#endif
++
+ void setup() {
+   Serial.begin(115200);
+   board.begin();
+@@ -155,6 +333,17 @@ void setup() {
+ 
+   if (!radio_init()) { halt(); }
+ 
++#ifdef PS_ACTIVE
++  // Woken from a low-battery hibernate: go back to sleep unless the panel has
++  // brought the cell back up. A normal power-on always boots, so USB still works.
++  if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
++    uint16_t mv = board.getBattMilliVolts();
++    if (mv >= PS_NO_BATTERY_MV && mv < PS_RESUME_MV) board.enterDeepSleep(PS_HIBERNATE_SECS);
++  } else {
++    ps_boot_grace = true;   // plugged in / reset by hand: stay up and reachable
++  }
++#endif
++
+   fast_rng.begin(radio_driver.getRngSeed());
+ 
+ #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+@@ -308,8 +497,22 @@ void loop() {
+ #endif
+   }
+ 
++#ifdef PS_ACTIVE
++  if (wifi_enabled) {
++    psLoop();
++    if (ps_wifi_on) otaLoop();
++    if (!ps_wifi_on && !the_mesh.hasPendingWork()) {
++      board.sleep(30);   // light sleep until a LoRa packet arrives, or 30 s
++    }
++  }
++#endif
++
+ #ifdef ENABLE_WIFI_INTERFACE
++  #ifdef PS_ACTIVE
++  if (wifi_enabled && ps_wifi_on) {
++  #else
+   if (wifi_enabled) {
++  #endif
+     // RP2040 has no WiFi event callbacks, so poll the link state instead
+   #if defined(RP2040_PLATFORM)
+       wifi_needs_reconnect = (WiFi.status() != WL_CONNECTED);
+diff --git a/variants/heltec_v3/platformio.ini b/variants/heltec_v3/platformio.ini
+index 06c02856..70c43611 100644
+--- a/variants/heltec_v3/platformio.ini
++++ b/variants/heltec_v3/platformio.ini
+@@ -208,6 +208,19 @@ lib_deps =
+   ${Heltec_lora32_v3.lib_deps}
+   densaugeo/base64 @ ~1.4.0
+ 
++; Local: Board 2 (solar roof box). WiFi companion with the power-save patch in
++; examples/companion_radio/main.cpp. See C:\Code\Radio\docs\meshcore-power-save.md
++; WiFi credentials come from the MC_WIFI_SSID / MC_WIFI_PWD environment variables
++; so they never land in a file. They go in as PS_WIFI_* and main.cpp swaps them
++; in: PlatformIO puts -U flags after all -D flags, so -UWIFI_SSID would wipe them.
++[env:Heltec_v3_companion_radio_wifi_ps]
++extends = env:Heltec_v3_companion_radio_wifi
++build_flags =
++  ${env:Heltec_v3_companion_radio_wifi.build_flags}
++  -D PS_WIFI_SSID='"${sysenv.MC_WIFI_SSID}"'
++  -D PS_WIFI_PWD='"${sysenv.MC_WIFI_PWD}"'
++  -D POWER_SAVE=1
++
+ [env:Heltec_v3_sensor]
+ extends = Heltec_lora32_v3
+ build_flags =

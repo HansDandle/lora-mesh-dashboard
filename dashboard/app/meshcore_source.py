@@ -30,9 +30,22 @@ _REFRESH_SECS = 30
 _CONTEND_SECS = 25
 _CONTEND_THRESHOLD = 2
 _YIELD_SECS = 120
+# Consecutive unanswered refreshes before the session is treated as dead.
+_MAX_MISSES = 2
+# How long after a channel post repeater echoes count as "heard me".
+_ECHO_SECS = 90
 
-# Fallback home location if the node hasn't advertised its own.
-_HOME_FALLBACK = None
+# Fallback home location (HOME_LAT / HOME_LON env) for the distance prune when
+# the node hasn't advertised its own position. Unset = distance rule unavailable.
+def _home_fallback() -> tuple[float, float] | None:
+    import os
+    try:
+        return (float(os.environ["HOME_LAT"]), float(os.environ["HOME_LON"]))
+    except (KeyError, ValueError):
+        return None
+
+
+_HOME_FALLBACK = _home_fallback()
 
 
 def _haversine_km(a: tuple[float, float], lat: float, lon: float) -> float:
@@ -64,6 +77,13 @@ class MeshCoreSource:
         # Consecutive short-lived sessions — the signature of the phone holding
         # the slot. Drives the polite auto-yield backoff.
         self._short_sessions = 0
+        # `set wifi.hold` waiting for Board 2's next WiFi window (power save).
+        self.pending_hold_mins: int | None = None
+        self.last_hold_reply: str | None = None
+        # Our recent channel posts, waiting for repeaters to echo them back
+        # ("who heard me"). Each: {"match": "Name: text", "msg": <log dict>, "t": ...}
+        self._pending_tx: list[dict[str, Any]] = []
+        self._contact_names: dict[str, str] = {}  # pubkey hex prefix -> name
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -142,11 +162,62 @@ class MeshCoreSource:
         result = await mc.commands.send_chan_msg(int(idx), text)
         if getattr(result, "type", None) == EventType.ERROR:
             raise RuntimeError(f"send failed: {result.payload}")
-        self.state.add_meshcore_channel_message({
+        msg = {
             "network": "meshcore", "direction": "tx",
             "channel_idx": int(idx), "channel": self._channel_name(idx),
-            "from": "me", "text": text,
-        })
+            "from": "me", "text": text, "heard": [],
+        }
+        self.state.add_meshcore_channel_message(msg)
+        my_name = (self.state.snapshot()["meshcore"]["self"].get("name") or "").strip()
+        if my_name:
+            now = time.time()
+            self._pending_tx = [p for p in self._pending_tx if now - p["t"] < _ECHO_SECS]
+            self._pending_tx.append({"match": f"{my_name}: {text}", "msg": msg, "t": now})
+
+    async def leave_channel(self, idx: int) -> None:
+        """Clear a channel slot (blank name, zero key). Slot 0 (Public) is kept."""
+        if int(idx) == 0:
+            raise RuntimeError("the Public channel can't be removed")
+        mc = self.mc
+        if mc is None:
+            raise RuntimeError("MeshCore node is not connected")
+        from meshcore import EventType
+        r = await mc.commands.set_channel(int(idx), "", bytes(16))
+        if getattr(r, "type", None) == EventType.ERROR:
+            raise RuntimeError(f"set_channel failed: {r.payload}")
+        await self._refresh_channels()
+
+    async def join_channel(self, name: str, max_slots: int = 16) -> int:
+        """Add a public #hashtag channel (key = sha256(name)[:16], the MeshCore
+        convention) in the first free slot, or return its slot if already there."""
+        mc = self.mc
+        if mc is None:
+            raise RuntimeError("MeshCore node is not connected")
+        name = name.strip()
+        if not name.startswith("#"):
+            name = "#" + name
+        name = name.lower()
+        for idx, existing in self._channels.items():
+            if existing.lower() == name:
+                return idx
+        from meshcore import EventType
+        free = None
+        for i in range(max_slots):
+            if i in self._channels:
+                continue
+            r = await mc.commands.get_channel(i)
+            if getattr(r, "type", None) == EventType.ERROR:
+                break  # past the node's last slot
+            if not ((r.payload or {}).get("channel_name") or "").strip():
+                free = i
+                break
+        if free is None:
+            raise RuntimeError("no free channel slot on the node")
+        r = await mc.commands.set_channel(free, name)
+        if getattr(r, "type", None) == EventType.ERROR:
+            raise RuntimeError(f"set_channel failed: {r.payload}")
+        await self._refresh_channels(max_slots)
+        return free
 
     def _channel_name(self, idx) -> str:
         if idx is None:
@@ -173,6 +244,9 @@ class MeshCoreSource:
             r = await mc.commands.get_contacts()
         cs = r.payload or {}
         home = self._home or _HOME_FALLBACK
+        if home is None and max_km is not None:
+            raise RuntimeError("distance rule needs a location: advertise one on the node, "
+                               "or set HOME_LAT / HOME_LON")
         now = time.time()
         repeaters = 0
         candidates: list[dict[str, Any]] = []
@@ -200,7 +274,7 @@ class MeshCoreSource:
         candidates.sort(key=lambda x: (x["km"] if x["km"] is not None else -1), reverse=True)
         out = {
             "total": len(cs), "repeaters": repeaters,
-            "candidates": len(candidates), "home": list(home),
+            "candidates": len(candidates), "home": list(home) if home else None,
             "sample": candidates[:60], "removed": 0, "applied": False,
         }
         if apply and candidates:
@@ -283,6 +357,30 @@ class MeshCoreSource:
             raise RuntimeError(f"set_radio failed: {r.payload}")
         await self._refresh_self()
 
+    async def hold_wifi(self, minutes: int) -> bool:
+        """Keep Board 2's WiFi window open (e.g. for an OTA update). If the
+        board's WiFi is asleep, it's sent as soon as the next window connects.
+        Returns whether it went out now."""
+        self.pending_hold_mins = int(minutes)
+        if self.mc is None:
+            return False
+        await self._send_pending_hold()
+        return self.pending_hold_mins is None
+
+    async def _send_pending_hold(self) -> None:
+        mins, mc = self.pending_hold_mins, self.mc
+        if mins is None or mc is None:
+            return
+        from meshcore import EventType
+        async with self._io_lock:
+            r = await mc.commands.run_cli_command(f"set wifi.hold {mins}")
+        if getattr(r, "type", None) == EventType.ERROR:
+            log.warning("wifi hold failed: %s", r.payload)
+            return
+        self.last_hold_reply = str(getattr(r, "payload", ""))
+        self.pending_hold_mins = None
+        log.info("board 2 wifi hold: %s", self.last_hold_reply)
+
     # -- connection loop ----------------------------------------------------
 
     async def _run(self) -> None:
@@ -298,15 +396,26 @@ class MeshCoreSource:
                 await self._wake.wait()  # until resume() or stop()
                 continue
             connected_at: float | None = None
+            reachable = False  # TCP connect worked; False means the board's WiFi is off
             try:
                 self.state.set_source_status(
                     "meshcore", False, f"connecting to {self.host}:{self.port}")
                 self.mc = await MeshCore.create_tcp(self.host, self.port, auto_reconnect=False)
+                if self.mc is None:
+                    raise ConnectionError(f"{self.host}:{self.port} unreachable")
+                reachable = True
 
                 self.mc.subscribe(EventType.CONTACT_MSG_RECV, self._on_message)
                 chan = getattr(EventType, "CHANNEL_MSG_RECV", None)
                 if chan is not None:
                     self.mc.subscribe(chan, self._on_channel_message)
+                # Raw RF log: feeds the SNR chart and "who heard me" (repeater
+                # echoes of our own channel posts, decrypted to match the text).
+                self.mc.subscribe(EventType.RX_LOG_DATA, self._on_rx_log)
+                try:
+                    self.mc.set_decrypt_channel_logs(True)
+                except Exception:
+                    pass
 
                 await self.mc.start_auto_message_fetching()
                 async with self._io_lock:
@@ -316,14 +425,23 @@ class MeshCoreSource:
                 connected_at = time.monotonic()
                 self.state.set_source_status(
                     "meshcore", True, f"logging · {self.host}:{self.port}")
+                await self._send_pending_hold()
 
+                misses = 0
                 while not self._stop.is_set() and not self._paused and self.mc.is_connected:
                     await self._interruptible_sleep(_REFRESH_SECS)
                     if self._stop.is_set() or self._paused:
                         break
                     async with self._io_lock:
-                        await self._refresh_self()
-                        await self._refresh_contacts()
+                        answered = await self._refresh_self()
+                        if answered:
+                            await self._refresh_contacts()
+                    # The power-save firmware drops WiFi without closing the
+                    # socket, so a silent board is the only sign it's gone.
+                    misses = 0 if answered else misses + 1
+                    if misses >= _MAX_MISSES:
+                        log.info("meshcore board stopped answering; reconnecting")
+                        break
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -337,6 +455,16 @@ class MeshCoreSource:
                     except Exception:
                         pass
             if self._paused or self._stop.is_set():
+                continue
+            if not reachable:
+                # Board 2's power-save firmware only brings WiFi up for a few
+                # minutes each half hour on battery. Not phone contention, so
+                # keep polling at the normal pace to catch the next window.
+                self._short_sessions = 0
+                self.state.set_source_status(
+                    "meshcore", False,
+                    "Board 2 WiFi asleep (power save) — reconnects at its next WiFi window")
+                await self._interruptible_sleep(_RECONNECT_SECS)
                 continue
             # Contention accounting: a session that held past _CONTEND_SECS means
             # we had the slot to ourselves; a short one means we're being kicked.
@@ -363,6 +491,29 @@ class MeshCoreSource:
             "from": p.get("pubkey_prefix") or p.get("from") or "?",
             "text": p.get("text", ""),
         })
+
+    async def _on_rx_log(self, event) -> None:
+        p = getattr(event, "payload", None) or {}
+        self.state.note_rx(p.get("snr"), p.get("rssi"))
+        if not self._pending_tx or p.get("payload_type") != 0x05:
+            return
+        text = p.get("message")
+        if not text:
+            return
+        now = time.time()
+        self._pending_tx = [x for x in self._pending_tx if now - x["t"] < _ECHO_SECS]
+        for pend in self._pending_tx:
+            if pend["match"] != text:
+                continue
+            path = p.get("path") or ""
+            size = p.get("path_hash_size") or 1
+            last = path[-2 * size:] if path else ""
+            via = self._contact_names.get(last.lower(), last or "direct")
+            heard = pend["msg"].setdefault("heard", [])
+            if not any(h["via"] == via for h in heard):
+                heard.append({"via": via, "snr": p.get("snr"), "hops": p.get("path_len")})
+                self.state.touch()
+            break
 
     async def _on_channel_message(self, event) -> None:
         p = getattr(event, "payload", None) or {}
@@ -391,11 +542,13 @@ class MeshCoreSource:
 
     # -- refreshers ---------------------------------------------------------
 
-    async def _refresh_self(self) -> None:
+    async def _refresh_self(self) -> bool:
+        """Refresh node info and battery. Returns whether the board answered."""
         from meshcore import EventType
         mc = self.mc
         if mc is None:
-            return
+            return False
+        answered = False
         try:
             r = await mc.commands.send_appstart()
             if getattr(r, "type", None) != EventType.ERROR:
@@ -417,6 +570,7 @@ class MeshCoreSource:
         try:
             b = await mc.commands.get_bat()
             if getattr(b, "type", None) != EventType.ERROR:
+                answered = True
                 bat = b.payload or {}
                 level = bat.get("level")
                 fields: dict[str, Any] = {}
@@ -432,6 +586,7 @@ class MeshCoreSource:
                     self.state.set_meshcore_self(fields)
         except Exception as exc:
             log.debug("get_bat failed: %s", exc)
+        return answered
 
     async def _refresh_contacts(self) -> None:
         from meshcore import EventType
@@ -461,8 +616,17 @@ class MeshCoreSource:
                 "path_len": c.get("out_path_len"),
             })
         self.state.set_meshcore_contacts(out)
+        # Path hashes are the first 1/2/4 bytes of a repeater's public key.
+        # Repeaters (type 2) win a collision, since only they appear in paths.
+        names: dict[str, str] = {}
+        for c in sorted(out, key=lambda c: c.get("type") == 2):
+            pk = (c.get("public_key") or c.get("key") or "").lower()
+            for n in (2, 4, 8):
+                if len(pk) >= n:
+                    names[pk[:n]] = c["name"]
+        self._contact_names = names
 
-    async def _refresh_channels(self, max_slots: int = 8) -> None:
+    async def _refresh_channels(self, max_slots: int = 16) -> None:
         """Read the node's channel slots. Channels rarely change, so this runs
         once per connect. Only names are surfaced — secrets stay on the node."""
         from meshcore import EventType

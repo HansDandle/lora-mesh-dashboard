@@ -119,27 +119,141 @@ function renderNodes(nodes, myId) {
   }));
 }
 
+// Every message carries its date, today's included -- the channel log is busy
+// enough that "which day was this" is the common question, not the rare one.
+// The year is dropped for the current year to keep the line short.
+function fmtWhen(ts) {
+  const d = new Date(ts * 1000);
+  const opts = d.getFullYear() === new Date().getFullYear()
+    ? { month: "short", day: "numeric" }
+    : { year: "numeric", month: "short", day: "numeric" };
+  return `${d.toLocaleDateString(undefined, opts)} ${d.toLocaleTimeString()}`;
+}
+
+function mentionInChannel(name) {
+  const box = $("mc-channel-text");
+  if (!box) return;
+  const tag = `@[${name}] `;
+  if (!box.value.includes(tag)) box.value = tag + box.value.replace(/^\s+/, "");
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+}
+
+// "#news" in a channel message becomes a link that joins that public hashtag
+// channel on the node (or opens it if already joined) and switches to it.
+function appendWithHashtags(el, text) {
+  const re = /(^|[\s(])(#[A-Za-z0-9_-]{2,30})\b/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    const start = m.index + m[1].length;
+    el.append(text.slice(last, start));
+    const tag = m[2];
+    const a = document.createElement("a");
+    a.href = "#";
+    a.className = "msg-hashtag";
+    a.textContent = tag;
+    a.title = `Open ${tag} channel`;
+    a.addEventListener("click", (ev) => { ev.preventDefault(); joinChannel(tag); });
+    el.append(a);
+    last = start + tag.length;
+  }
+  el.append(text.slice(last));
+}
+
+function readSeen() {
+  try { return JSON.parse(localStorage.getItem("mc-seen") || "{}"); } catch { return {}; }
+}
+
+let _leaveArmed = null;
+async function leaveChannel(c, el) {
+  if (_leaveArmed !== c.idx) {
+    _leaveArmed = c.idx;
+    el.textContent = "leave?";
+    el.classList.add("is-armed");
+    setTimeout(() => { if (_leaveArmed === c.idx) { _leaveArmed = null; if (lastSnap) renderMeshCore(lastSnap); } }, 3000);
+    return;
+  }
+  _leaveArmed = null;
+  const result = $("mc-channel-result");
+  result.textContent = `leaving ${c.name}…`;
+  const resp = await fetch(`/api/meshcore/channel/${c.idx}/leave`, { method: "POST" }).catch(() => null);
+  const body = resp ? await resp.json().catch(() => ({})) : {};
+  result.textContent = resp && resp.ok ? `left ${c.name}` : "couldn't leave: " + (body.detail || "no response");
+  if (resp && resp.ok && _selChannel === c.idx) _selChannel = null;
+}
+
+async function joinChannel(tag) {
+  const result = $("mc-channel-result");
+  if (result) result.textContent = `opening ${tag}…`;
+  try {
+    const resp = await fetch("/api/meshcore/channel/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: tag }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) { if (result) result.textContent = "couldn't open: " + (body.detail || resp.status); return; }
+    _selChannel = body.idx;
+    if (result) result.textContent = `${tag.toLowerCase()} ✓ (new messages will appear here)`;
+    if (lastSnap) renderMeshCore(lastSnap);
+  } catch (e) {
+    if (result) result.textContent = "couldn't open: " + e;
+  }
+}
+
 function renderMsgList(log, messages) {
   if (!messages.length) {
     log.innerHTML = `<li class="empty">No messages yet</li>`;
     return;
   }
-  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
-  log.replaceChildren(...messages.map((m) => {
+  // Newest first: scrolling down goes back in time. Stay pinned to the top
+  // (newest) unless the reader has scrolled down into history.
+  const atTop = log.scrollTop < 30;
+  const prevHeight = log.scrollHeight, prevTop = log.scrollTop;
+  log.replaceChildren(...messages.slice().reverse().map((m) => {
     const li = document.createElement("li");
     li.className = m.direction === "tx" ? "msg-tx" : "msg-rx";
     const meta = document.createElement("span");
     meta.className = "msg-meta";
-    const when = m.time ? new Date(m.time * 1000).toLocaleTimeString() : "";
-    let metaText = `${when} ${m.from || "?"}`;
-    if (m.hops != null) metaText += ` · ${m.hops} hop${m.hops === 1 ? "" : "s"}`;
-    meta.textContent = metaText;
+    const when = m.time ? fmtWhen(m.time) : "";
+    if (m.time) meta.title = new Date(m.time * 1000).toLocaleString();
+    let hopsText = "";
+    if (m.hops != null) hopsText = ` · ${m.hops} hop${m.hops === 1 ? "" : "s"}`;
+    if (m.direction !== "tx" && m.from && log.id === "mc-channel-log") {
+      // Click a sender to @mention them in the channel box (MeshCore @[name] syntax).
+      meta.append(`${when} `);
+      const who = document.createElement("a");
+      who.href = "#";
+      who.className = "msg-from";
+      who.textContent = m.from;
+      who.title = `Reply to ${m.from}`;
+      who.addEventListener("click", (ev) => { ev.preventDefault(); mentionInChannel(m.from); });
+      meta.append(who, hopsText);
+    } else {
+      meta.textContent = `${when} ${m.from || "?"}${hopsText}`;
+    }
     li.appendChild(meta);
-    li.appendChild(document.createTextNode(m.text || ""));
+    if (log.id === "mc-channel-log") appendWithHashtags(li, m.text || "");
+    else li.appendChild(document.createTextNode(m.text || ""));
+    if (m.direction === "tx" && log.id === "mc-channel-log" && showHeard()) {
+      const h = document.createElement("div");
+      h.className = "msg-heard";
+      const heard = m.heard || [];
+      if (heard.length) {
+        h.textContent = "heard by: " + heard.map((x) =>
+          `${x.via}${x.snr != null ? ` (${x.snr} dB)` : ""}`).join(", ");
+      } else {
+        h.textContent = m.heard ? "no repeater echoes heard yet" : "(sent before echo tracking)";
+      }
+      li.appendChild(h);
+    }
     return li;
   }));
-  if (atBottom) log.scrollTop = log.scrollHeight;
+  if (atTop) log.scrollTop = 0;
+  else log.scrollTop = prevTop + (log.scrollHeight - prevHeight);  // keep place as new ones land on top
 }
+
+function showHeard() { return localStorage.getItem("mc-show-heard") === "1"; }
 
 function renderMeshCore(snap) {
   const mc = snap.meshcore || {};
@@ -237,29 +351,58 @@ function renderChannels(mc) {
     if (_selChannel == null || !channels.some((c) => c.idx === _selChannel)) {
       _selChannel = channels[0].idx;
     }
+    const all0 = mc.channel_messages || [];
+    const seen = readSeen();
     chips.replaceChildren(...channels.map((c) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "chan-chip" + (c.idx === _selChannel ? " is-active" : "");
-      b.textContent = c.name;
+      b.append(c.name);
+      const unread = c.idx === _selChannel ? 0 : all0.filter((m) =>
+        m.channel_idx === c.idx && m.direction !== "tx" && (m.time || 0) > (seen[c.idx] || 0)).length;
+      if (unread) {
+        const badge = document.createElement("span");
+        badge.className = "chan-badge";
+        badge.textContent = unread > 99 ? "99+" : unread;
+        b.append(badge);
+      }
+      if (c.idx !== 0) {
+        // ✕ leaves the channel; needs a second click within 3 s.
+        const x = document.createElement("span");
+        x.className = "chan-leave";
+        x.textContent = "✕";
+        x.title = `Leave ${c.name}`;
+        x.addEventListener("click", (ev) => { ev.stopPropagation(); leaveChannel(c, x); });
+        b.append(x);
+      }
       b.addEventListener("click", () => { _selChannel = c.idx; if (lastSnap) renderMeshCore(lastSnap); });
       return b;
     }));
   }
   const all = mc.channel_messages || [];
   const shown = _selChannel == null ? all : all.filter((m) => m.channel_idx === _selChannel);
+  if (_selChannel != null && shown.length) {
+    const seen = readSeen();
+    const newest = Math.max(...shown.map((m) => m.time || 0));
+    if (newest > (seen[_selChannel] || 0)) { seen[_selChannel] = newest; localStorage.setItem("mc-seen", JSON.stringify(seen)); }
+  }
   renderMsgList($("mc-channel-log"), shown);
   $("mc-channel-text").disabled = _selChannel == null;
 }
 
 // Draw a minimal sparkline: a thin polyline scaled to the 200x40 viewBox.
 // Null values (e.g. best_snr with no RF nodes) are skipped, not zeroed.
-function sparkline(svgEl, points, key, color) {
+// minSpan keeps tiny jitter (e.g. 0.01 V ADC noise) from filling the chart.
+function sparkline(svgEl, points, key, color, minSpan = 0) {
   const W = 200, H = 40, pad = 3;
   const valid = points.filter((p) => p[key] != null);
   if (valid.length < 2) { svgEl.innerHTML = ""; return; }
   const nums = valid.map((p) => p[key]);
   let min = Math.min(...nums), max = Math.max(...nums);
+  if (max - min < minSpan) {
+    const mid = (min + max) / 2;
+    min = mid - minSpan / 2; max = mid + minSpan / 2;
+  }
   if (min === max) { min -= 1; max += 1; }
   const t0 = points[0].t, t1 = points[points.length - 1].t;
   const span = (t1 - t0) || 1;
@@ -278,6 +421,29 @@ function renderSignalHistory(snap) {
   const last = h[h.length - 1] || {};
   $("spark-snr-now").textContent = last.best_snr != null ? `${last.best_snr} dB` : "—";
   $("spark-rf-now").textContent = last.rf_nodes != null ? last.rf_nodes : "—";
+  sparkline($("spark-mt-volt"), h, "mt_volt", "var(--net-mesh)", 0.2);
+  sparkline($("spark-mc-volt"), h, "mc_volt", "var(--net-meshcore)", 0.2);
+  $("spark-mt-volt-now").textContent = last.mt_volt != null ? `${last.mt_volt.toFixed(2)} V` : "—";
+  $("spark-mc-volt-now").textContent = last.mc_volt != null
+    ? `${last.mc_volt.toFixed(2)} V ${voltTrend(h, "mc_volt")}` : "—";
+  sparkline($("spark-mc-snr"), h, "mc_snr", "var(--net-meshcore)");
+  sparkline($("spark-mc-pkts"), h, "mc_pkts", "var(--net-meshcore)");
+  const lastSnr = [...h].reverse().find((p) => p.mc_snr != null);
+  $("spark-mc-snr-now").textContent = lastSnr
+    ? `${lastSnr.mc_snr} dB · ${lastSnr.mc_rssi ?? "?"} dBm` : "—";
+  $("spark-mc-pkts-now").textContent = last.mc_pkts != null ? `${last.mc_pkts}/min` : "—";
+}
+
+// Charging / draining from the last ~10 min of readings (the board can't
+// report charging itself; same rule as its firmware: +15 mV = charging).
+function voltTrend(h, key) {
+  const now = h.length ? h[h.length - 1].t : 0;
+  const win = h.filter((p) => p[key] != null && now - p.t <= 600);
+  if (win.length < 3) return "";
+  const d = win[win.length - 1][key] - win[0][key];
+  if (d >= 0.015) return "↑ charging";
+  if (d <= -0.01) return "↓ draining";
+  return "→ steady";
 }
 
 /* ---------- watchdog / alerts ---------- */
@@ -758,6 +924,20 @@ $("prune-apply").addEventListener("click", async () => {
   $("prune-list").replaceChildren();
   btn.textContent = "Remove";
   loadMapContacts();
+});
+
+$("mc-join-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const v = $("mc-join-name").value.trim();
+  if (!v) return;
+  joinChannel(v.startsWith("#") ? v : "#" + v);
+  $("mc-join-name").value = "";
+});
+
+$("mc-show-heard").checked = showHeard();
+$("mc-show-heard").addEventListener("change", (ev) => {
+  localStorage.setItem("mc-show-heard", ev.target.checked ? "1" : "0");
+  if (lastSnap) renderMeshCore(lastSnap);
 });
 
 $("mc-channel-form").addEventListener("submit", async (ev) => {

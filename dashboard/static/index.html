@@ -51,6 +51,26 @@
       </figure>
     </div>
 
+    <h3>Battery voltage <span class="spark-now">(last 24 h)</span></h3>
+    <div class="spark-row">
+      <figure class="spark">
+        <figcaption class="spark-label">Meshtastic <span id="spark-mt-volt-now" class="spark-now">—</span></figcaption>
+        <svg id="spark-mt-volt" class="spark-svg" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+      </figure>
+      <figure class="spark">
+        <figcaption class="spark-label">MeshCore <span id="spark-mc-volt-now" class="spark-now">—</span></figcaption>
+        <svg id="spark-mc-volt" class="spark-svg" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+      </figure>
+      <figure class="spark">
+        <figcaption class="spark-label">MeshCore heard SNR <span id="spark-mc-snr-now" class="spark-now">—</span></figcaption>
+        <svg id="spark-mc-snr" class="spark-svg" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+      </figure>
+      <figure class="spark">
+        <figcaption class="spark-label">MeshCore packets heard <span id="spark-mc-pkts-now" class="spark-now">—</span></figcaption>
+        <svg id="spark-mc-pkts" class="spark-svg" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+      </figure>
+    </div>
+
     <h3>Known nodes <span id="node-count" class="count-badge"></span>
       <label class="filter-toggle"><input type="checkbox" id="nodes-recent"> recent only</label></h3>
     <div class="table-wrap table-scroll">
@@ -97,7 +117,7 @@
       <span id="mc-radio-info" class="radio-info">—</span>
     </div>
     <details class="mc-radio-set">
-      <summary>Set radio (match Austin's numbers)</summary>
+      <summary>Set radio (match your local mesh's settings)</summary>
       <div class="radio-form">
         <label>Freq<input id="rf-freq" type="number" step="0.001" placeholder="910.525"></label>
         <label>BW<input id="rf-bw" type="number" step="0.1" placeholder="62.5"></label>
@@ -169,7 +189,16 @@
     </div>
 
     <div class="tabpane" data-pane="channels" hidden>
-      <div id="mc-channels" class="chan-chips" role="tablist" aria-label="Channels"></div>
+      <div class="chan-bar">
+        <div id="mc-channels" class="chan-chips" role="tablist" aria-label="Channels"></div>
+        <form id="mc-join-form" class="chan-join">
+          <input id="mc-join-name" type="text" maxlength="31" placeholder="+ #channel"
+                 autocomplete="off" aria-label="Join a #channel">
+        </form>
+        <label class="chan-heard-toggle" title="Show which repeaters re-broadcast your posts">
+          <input id="mc-show-heard" type="checkbox"> who heard me
+        </label>
+      </div>
       <ul id="mc-channel-log" class="msg-log" aria-live="polite">
         <li class="empty">No channel messages yet</li>
       </ul>

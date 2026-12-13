@@ -170,7 +170,7 @@ td.empty, li.empty { color: var(--muted); font-style: italic; white-space: norma
 
 .msg-log {
   list-style: none; margin: 0; padding: 0;
-  max-height: 260px; overflow-y: auto;
+  max-height: 560px; overflow-y: auto;
   border: 1px solid var(--hairline); border-radius: 8px;
   font-size: 0.85rem;
 }
@@ -307,3 +307,20 @@ td.empty, li.empty { color: var(--muted); font-style: italic; white-space: norma
 .prune-note { font-size: 0.7rem; color: var(--muted); margin: 0.5rem 0 0; }
 
 .footnote { color: var(--muted); font-size: 0.78rem; margin-top: 1.1rem; }
+
+.msg-from { color: inherit; text-decoration: underline dotted; cursor: pointer; }
+.msg-from:hover { text-decoration: underline; }
+.msg-hashtag { color: var(--accent, #4ea1ff); cursor: pointer; }
+.msg-hashtag:hover { text-decoration: underline; }
+
+/* channel bar: chips + join box + who-heard toggle (2026-12-12) */
+.chan-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; }
+.chan-bar .chan-chips { margin-bottom: 0; }
+.chan-join input { width: 8.5rem; padding: 0.25rem 0.5rem; font-size: 0.85rem; }
+.chan-heard-toggle { font-size: 0.8rem; color: var(--muted); display: flex; align-items: center; gap: 0.3rem; margin-left: auto; cursor: pointer; }
+.chan-badge { display: inline-block; margin-left: 0.35rem; padding: 0 0.4rem; border-radius: 999px;
+  background: var(--net-meshcore, #e0603a); color: #fff; font-size: 0.7rem; line-height: 1.3rem; min-width: 1.3rem; text-align: center; }
+.chan-leave { margin-left: 0.4rem; opacity: 0.45; font-size: 0.75rem; }
+.chan-leave:hover { opacity: 1; }
+.chan-leave.is-armed { opacity: 1; color: #e5484d; font-weight: 600; }
+.msg-heard { font-size: 0.75rem; color: var(--muted); margin-top: 0.15rem; padding-left: 1rem; }

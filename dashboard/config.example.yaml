@@ -7,12 +7,12 @@ meshtastic_host: ""        # e.g. "192.168.1.230"
 meshtastic_port: 4403
 
 # Existing Mosquitto broker.
-#  - running natively on Windows: use the host LAN IP 192.168.1.10
+#  - running natively: use the broker host's LAN IP
 #  - running inside Docker Desktop: use host.docker.internal (the host's own
 #    LAN IP is not reachable from inside a container — WSL2 hairpin issue)
 # Never the Docker-internal 172.17.x address (changes on container
 # recreation — caused real outages in this stack).
-mqtt_host: "192.168.1.10"
+mqtt_host: ""
 mqtt_port: 1883
 mqtt_username: ""
 mqtt_password: ""

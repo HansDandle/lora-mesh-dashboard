@@ -171,7 +171,13 @@ class MeshtasticSource:
             return
         decoded = packet.get("decoded", {})
         portnum = decoded.get("portnum")
-        sender = packet.get("fromId") or str(packet.get("from", "?"))
+        # Canonicalise to the "!<8 hex>" form the MQTT source also emits --
+        # `fromId` is normally already that, but when it is absent the raw
+        # numeric `from` must be formatted the same way or the two sources
+        # produce different ids for one node and dedup misses.
+        from_num = packet.get("from")
+        sender = packet.get("fromId") or (
+            f"!{from_num:08x}" if isinstance(from_num, int) else str(from_num or "?"))
         snr = packet.get("rxSnr")
         rssi = packet.get("rxRssi")
         if portnum == "TEXT_MESSAGE_APP":
@@ -182,6 +188,8 @@ class MeshtasticSource:
                 "text": decoded.get("text", ""),
                 "snr": snr,
                 "rssi": rssi,
+                "via": "tcp",
+                "pkt_id": packet.get("id"),
             })
         # Any packet proves the sender is alive.
         fields = {"last_heard": time.time(), "via": "tcp"}

@@ -25,9 +25,9 @@ class Config:
     meshcore_host: str = ""
     meshcore_port: int = 5000
 
-    # Existing Mosquitto broker. Always use the host
+    # Existing Mosquitto broker. Per the project brief: always the host
     # LAN IP, never the ephemeral 172.17.x Docker-internal address.
-    mqtt_host: str = "192.168.1.10"
+    mqtt_host: str = ""
     mqtt_port: int = 1883
     mqtt_username: str = ""
     mqtt_password: str = ""

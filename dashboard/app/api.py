@@ -36,6 +36,10 @@ class MeshCoreChannelSendRequest(BaseModel):
     text: str = Field(min_length=1, max_length=200)
 
 
+class MeshCoreChannelJoinRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=31, pattern=r"^#?[A-Za-z0-9_\-]+$")
+
+
 class AdvertRequest(BaseModel):
     flood: bool = True
 
@@ -61,6 +65,52 @@ def nodes(request: Request):
 @router.get("/api/messages")
 def messages(request: Request):
     return request.app.state.dashboard.snapshot()["messages"]
+
+
+@router.get("/api/messages/all")
+def all_messages(request: Request, limit: int = 50):
+    """Received messages from every network (Meshtastic, MeshCore DMs and
+    channels), oldest first, with sender names resolved where possible.
+    Home Assistant reads ?limit=1 for its "last message" card."""
+    snap = request.app.state.dashboard.snapshot()
+    node_names = {n["id"]: n.get("name") or n.get("short_name")
+                  for n in snap["nodes"] if n.get("id")}
+    contacts = snap["meshcore"]["contacts"]
+
+    def contact_name(prefix: str) -> str | None:
+        # DMs carry only the sender's public-key prefix
+        for c in contacts:
+            key = c.get("public_key") or c.get("key") or ""
+            if prefix and key.startswith(prefix):
+                return c.get("name")
+        return None
+
+    def entry(m: dict, network: str, source: str, name: str | None) -> dict:
+        return {
+            "network": network,
+            "source": source,
+            "from": m.get("from"),
+            "from_name": name or m.get("from") or "?",
+            "text": m.get("text", ""),
+            "time": m.get("time"),
+            "direction": m.get("direction"),
+        }
+
+    out = [entry(m, "meshtastic", "Meshtastic", node_names.get(m.get("from")))
+           for m in snap["messages"]]
+    out += [entry(m, "meshcore", "MeshCore DM", contact_name(m.get("from", "")))
+            for m in snap["meshcore"]["messages"]]
+    out += [entry(m, "meshcore", f"MeshCore {m.get('channel') or 'channel'}", m.get("from"))
+            for m in snap["meshcore"]["channel_messages"]]
+    rx = sorted((m for m in out if m["direction"] == "rx"), key=lambda m: m["time"] or 0)
+    return rx[-max(1, min(limit, 500)):]
+
+
+@router.get("/api/messages/recent")
+def recent_messages(request: Request, limit: int = 5):
+    """Same as /api/messages/all, wrapped in an object: Home Assistant's REST
+    sensor can only turn dict keys (not a bare list) into attributes."""
+    return {"messages": all_messages(request, limit)}
 
 
 @router.post("/api/send")
@@ -117,6 +167,33 @@ async def meshcore_channel_send(req: MeshCoreChannelSendRequest, request: Reques
     return {"ok": True}
 
 
+@router.post("/api/meshcore/channel/{idx}/leave")
+async def meshcore_channel_leave(idx: int, request: Request):
+    source = request.app.state.meshcore
+    try:
+        await source.leave_channel(idx)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        log.exception("meshcore channel leave failed")
+        raise HTTPException(status_code=502, detail=f"leave failed: {exc}")
+    return {"ok": True}
+
+
+@router.post("/api/meshcore/channel/join")
+async def meshcore_channel_join(req: MeshCoreChannelJoinRequest, request: Request):
+    """Add a public #hashtag channel to the node (or find it if already there)."""
+    source = request.app.state.meshcore
+    try:
+        idx = await source.join_channel(req.name)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        log.exception("meshcore channel join failed")
+        raise HTTPException(status_code=502, detail=f"join failed: {exc}")
+    return {"ok": True, "idx": idx}
+
+
 @router.post("/api/meshcore/pause")
 async def meshcore_pause(request: Request):
     request.app.state.meshcore.pause()
@@ -149,6 +226,29 @@ async def meshcore_radio(req: RadioRequest, request: Request):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"set radio failed: {exc}")
     return {"ok": True}
+
+
+class WifiHoldRequest(BaseModel):
+    minutes: int = Field(60, ge=0, le=240)
+
+
+@router.post("/api/meshcore/wifi_hold")
+async def meshcore_wifi_hold(req: WifiHoldRequest, request: Request):
+    """Board 2 power save: hold its WiFi on (0 releases). Queued until the
+    board's next WiFi window if it's asleep."""
+    mc = request.app.state.meshcore
+    try:
+        sent = await mc.hold_wifi(req.minutes)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"wifi hold failed: {exc}")
+    return {"ok": True, "sent": sent, "pending_minutes": mc.pending_hold_mins,
+            "reply": mc.last_hold_reply if sent else None}
+
+
+@router.get("/api/meshcore/wifi_hold")
+async def meshcore_wifi_hold_status(request: Request):
+    mc = request.app.state.meshcore
+    return {"pending_minutes": mc.pending_hold_mins, "last_reply": mc.last_hold_reply}
 
 
 @router.post("/api/meshtastic/pause")
