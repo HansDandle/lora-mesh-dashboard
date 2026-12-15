@@ -272,6 +272,25 @@ def meshcore_contacts(request: Request):
     return {"count": len(rows), "contacts": rows}
 
 
+@router.get("/api/meshcore/route")
+def meshcore_route(request: Request, path: str, size: int = 1, sender: str | None = None):
+    """Resolve a message's path (hex repeater-key prefixes, first hop first)
+    to repeaters with locations, for drawing the route on the map."""
+    from .routes import resolve_route
+    path = path.strip().lower()
+    if not (1 <= size <= 4) or not path or len(path) % (2 * size) or len(path) > 64 * 2 * size:
+        raise HTTPException(status_code=400, detail="bad path")
+    try:
+        bytes.fromhex(path)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad path")
+    p = request.app.state.dashboard.persistence
+    contacts = p.load_contacts() if p is not None else []
+    mc = getattr(request.app.state, "meshcore", None)
+    home = getattr(mc, "home", None) if mc is not None else None
+    return resolve_route(path, size, contacts, sender=sender, home=home)
+
+
 @router.post("/api/meshcore/import")
 async def meshcore_import(request: Request, file: UploadFile = File(...)):
     """Fold a MeshCore phone-app DB export into the dashboard's durable log."""

@@ -111,6 +111,11 @@ class MeshCoreSource:
     def paused(self) -> bool:
         return self._paused
 
+    @property
+    def home(self) -> tuple[float, float] | None:
+        """Board 2's advertised position, else the HOME_LAT/HOME_LON fallback."""
+        return self._home or _HOME_FALLBACK
+
     async def _interruptible_sleep(self, secs: float) -> None:
         self._wake.clear()
         try:
@@ -529,7 +534,7 @@ class MeshCoreSource:
         # path_len: 0..62 = hops, 255 = direct/flood (no cached path).
         plen = p.get("path_len")
         hops = plen if isinstance(plen, int) and 0 <= plen < 63 else None
-        self.state.add_meshcore_channel_message({
+        msg = {
             "network": "meshcore",
             "direction": "rx",
             "channel_idx": idx,
@@ -538,7 +543,18 @@ class MeshCoreSource:
             "text": text,
             "hops": hops,
             "sender_time": p.get("sender_timestamp"),
-        })
+        }
+        # The repeaters it came through, first hop first, each as a short
+        # public-key prefix. The library attaches it when it can match this
+        # message to the raw RF log (channel decryption on); keep it so the
+        # dashboard can draw the route on the map.
+        path = p.get("path")
+        mode = p.get("path_hash_mode")
+        if (hops and isinstance(path, str) and isinstance(mode, int) and 0 <= mode <= 3
+                and len(path) == hops * (mode + 1) * 2):
+            msg["path"] = path.lower()
+            msg["path_hash_size"] = mode + 1
+        self.state.add_meshcore_channel_message(msg)
 
     # -- refreshers ---------------------------------------------------------
 

@@ -228,7 +228,18 @@ function renderMsgList(log, messages) {
       who.textContent = m.from;
       who.title = `Reply to ${m.from}`;
       who.addEventListener("click", (ev) => { ev.preventDefault(); mentionInChannel(m.from); });
-      meta.append(who, hopsText);
+      if (m.path && m.hops) {
+        // Tap the hop count to draw the route it took on the map.
+        const r = document.createElement("a");
+        r.href = "#";
+        r.className = "msg-route";
+        r.textContent = `${m.hops} hop${m.hops === 1 ? "" : "s"} 🗺`;
+        r.title = "Show this message's route on the map";
+        r.addEventListener("click", (ev) => { ev.preventDefault(); showRoute(m); });
+        meta.append(who, " · ", r);
+      } else {
+        meta.append(who, hopsText);
+      }
     } else {
       meta.textContent = `${when} ${m.from || "?"}${hopsText}`;
     }
@@ -623,6 +634,106 @@ function showOnMap(key, lat, lon) {
   else loadMapContacts().then(go);
 }
 window._showOnMap = showOnMap;
+
+/* ---------- message route on the map ---------- */
+let _routeLayer = null;
+
+function clearRoute() {
+  if (_routeLayer) _routeLayer.clearLayers();
+  const box = $("route-info");
+  if (box) { box.hidden = true; box.replaceChildren(); }
+}
+
+function routeIcon(label, cls) {
+  return L.divIcon({ className: "", iconSize: [20, 20], iconAnchor: [10, 10],
+    html: `<div class="route-num ${cls}">${label}</div>` });
+}
+
+async function showRoute(m) {
+  if (!_map) return;
+  const box = $("route-info");
+  const mapEl = $("map");
+  if (mapEl) mapEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  let r;
+  try {
+    const q = new URLSearchParams({ path: m.path, size: m.path_hash_size || 1 });
+    if (m.from) q.set("sender", m.from);
+    const res = await fetch("/api/meshcore/route?" + q.toString());
+    if (!res.ok) throw new Error(res.status);
+    r = await res.json();
+  } catch (e) {
+    box.hidden = false;
+    box.textContent = "Couldn't load this route: " + e;
+    return;
+  }
+  if (!_routeLayer) _routeLayer = L.layerGroup().addTo(_map);
+  _routeLayer.clearLayers();
+
+  // Points in travel order: sender -> repeaters (first hop first) -> home.
+  const pts = [];
+  if (r.sender) {
+    pts.push([r.sender.lat, r.sender.lon]);
+    L.marker([r.sender.lat, r.sender.lon], { icon: routeIcon("S", "route-end") })
+      .bindTooltip(`Sender: ${r.sender.name}`).addTo(_routeLayer);
+  }
+  r.hops.forEach((h, i) => {
+    if (h.lat == null) return;
+    pts.push([h.lat, h.lon]);
+    const tip = `${i + 1}. ${h.name || h.hash}` +
+      (h.guess ? `<br>best guess: ${h.candidates} repeaters share ID ${h.hash}` : "");
+    L.marker([h.lat, h.lon], { icon: routeIcon(i + 1, h.guess ? "is-guess" : "") })
+      .bindTooltip(tip).addTo(_routeLayer);
+  });
+  if (r.home) {
+    pts.push([r.home.lat, r.home.lon]);
+    L.marker([r.home.lat, r.home.lon], { icon: routeIcon("⌂", "route-end") })
+      .bindTooltip("You (Board 2)").addTo(_routeLayer);
+  }
+  if (pts.length > 1) {
+    L.polyline(pts, { color: "#eb6834", weight: 3, opacity: 0.85 }).addTo(_routeLayer);
+    _map.fitBounds(pts, { padding: [40, 40], maxZoom: 13 });
+  } else if (pts.length === 1) {
+    _map.setView(pts[0], 12);
+  }
+
+  // Text version above the map, including hops that can't be placed.
+  const head = document.createElement("div");
+  head.className = "route-head";
+  const title = document.createElement("span");
+  title.append(`Route of “${(m.text || "").slice(0, 40)}” from ${m.from || "?"} · ${m.hops} hop${m.hops === 1 ? "" : "s"}`
+    + (r.total_km != null ? ` · ~${r.total_km} km` : ""));
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "Clear route";
+  close.addEventListener("click", clearRoute);
+  head.append(title, close);
+  const ol = document.createElement("ol");
+  r.hops.forEach((h) => {
+    const li = document.createElement("li");
+    let txt = h.name || `unknown repeater (ID ${h.hash})`;
+    if (h.lat == null && h.name) txt += " · no location";
+    if (h.guess) {
+      li.className = "route-guess";
+      txt += ` · best guess of ${h.candidates}` +
+        (h.others && h.others.length ? ` (also: ${h.others.join(", ")})` : "");
+    } else if (!h.name) {
+      li.className = "route-none";
+    }
+    li.textContent = txt;
+    ol.appendChild(li);
+  });
+  const notes = [];
+  if (!r.sender) notes.push("sender's location unknown");
+  if (!r.home) notes.push("your location unknown");
+  box.replaceChildren(head, ol);
+  if (notes.length) {
+    const n = document.createElement("div");
+    n.className = "route-none";
+    n.textContent = notes.join(" · ");
+    box.appendChild(n);
+  }
+  box.hidden = false;
+}
 
 function initMap() {
   if (!window.L || !document.getElementById("map")) return;
