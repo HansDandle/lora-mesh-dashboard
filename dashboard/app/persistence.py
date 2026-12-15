@@ -59,6 +59,16 @@ class Persistence:
             )
             self.conn.commit()
 
+    def update_message(self, network: str, msg: dict[str, Any]) -> None:
+        """Rewrite a saved message after it changed (e.g. a repeater echo was
+        added to "heard"). Rows are matched by network and exact send time."""
+        with self._lock:
+            self.conn.execute(
+                "UPDATE messages SET data=? WHERE network=? AND time=? AND dedup IS NULL",
+                (json.dumps(msg), network, msg.get("time")),
+            )
+            self.conn.commit()
+
     def import_message(self, network: str, msg: dict[str, Any], dedup: str) -> bool:
         """Insert a message idempotently by dedup key. Returns True if inserted,
         False if it was already present."""

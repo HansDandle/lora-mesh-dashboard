@@ -517,7 +517,7 @@ class MeshCoreSource:
             heard = pend["msg"].setdefault("heard", [])
             if not any(h["via"] == via for h in heard):
                 heard.append({"via": via, "snr": p.get("snr"), "hops": p.get("path_len")})
-                self.state.touch()
+                self.state.touch("meshcore_channel", pend["msg"])
             break
 
     async def _on_channel_message(self, event) -> None:

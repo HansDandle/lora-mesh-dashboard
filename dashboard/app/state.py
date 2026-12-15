@@ -175,10 +175,18 @@ class DashboardState:
             self._notify()
         self._persist_message("meshcore_channel", message)
 
-    def touch(self) -> None:
-        """Something inside an existing message changed (e.g. 'heard by')."""
+    def touch(self, network: Optional[str] = None,
+              message: Optional[dict[str, Any]] = None) -> None:
+        """Something inside an existing message changed (e.g. 'heard by').
+        Pass the message to save the change too, so it survives a restart."""
         with self._lock:
             self._notify()
+            saved = dict(message) if message is not None else None
+        if saved is not None and network and self.persistence is not None:
+            try:
+                self.persistence.update_message(network, saved)
+            except Exception:
+                pass
 
     def note_rx(self, snr: Optional[float], rssi: Optional[float]) -> None:
         """One RF packet heard by Board 2; averaged into the next history point."""
